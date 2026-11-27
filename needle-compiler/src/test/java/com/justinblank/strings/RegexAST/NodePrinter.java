@@ -90,6 +90,12 @@ public class NodePrinter {
             }
             pushChild(node, child);
         }
+        else if (node instanceof Group) {
+            stack.push(")");
+            stack.push(((Group) node).node);
+            Group group = (Group) node;
+            stack.push(group.name != null ? "(?<" + group.name + ">" : "(");
+        }
         else if (node instanceof Repetition) {
             stack.push("*");
             var child = ((Repetition) node).node;
@@ -104,12 +110,12 @@ public class NodePrinter {
         }
         stack.push(child);
         if (needsParens(parent, child)) {
-            stack.push("(");
+            stack.push("(?:");
         }
     }
 
     private boolean needsParens(Node parent, Node child) {
-        if (child instanceof CharRangeNode) {
+        if (child instanceof CharRangeNode || child instanceof Group) {
             return false;
         }
         else if (child instanceof LiteralNode) {

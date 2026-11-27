@@ -105,6 +105,7 @@ class RegexInstrBuilder {
     }
 
     protected void createPartial(Node ast, List<RegexInstr> instrs) {
+        ast = Group.unwrap(ast);
         if (ast instanceof Concatenation) {
             Concatenation c = (Concatenation) ast;
             createPartial(c.head, instrs);
@@ -162,7 +163,7 @@ class RegexInstrBuilder {
             Union a = (Union) ast;
 
             int splitIndex = instrs.size();
-            if (!(a.left instanceof Union)) {
+            if (!(Group.unwrap(a.left) instanceof Union)) {
                 instrs.add(null);
             }
             int firstSplitTarget = instrs.size();

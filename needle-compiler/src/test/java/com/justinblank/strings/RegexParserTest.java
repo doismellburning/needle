@@ -124,7 +124,7 @@ class RegexParserTest {
         assertTrue(node instanceof Union);
         assertTrue(((Union) node).left instanceof Union);
         assertTrue(((Union) node).right instanceof LiteralNode);
-        check(node, "(A|(BCD))|E");
+        check(node, "(?:A|(?:BCD))|E");
     }
 
     @Test
@@ -145,21 +145,21 @@ class RegexParserTest {
     @Test
     void bracketsFollowedBySomething() {
         Node node = parse("[Ss]h");
-        check(node, "(S|s)h");
+        check(node, "(?:S|s)h");
     }
 
     @Test
     void bracketsFollowedBySomethingWrappedInParens() {
-        Node node = parse("([Ss]h)");
-        check(node, "(S|s)h");
+        Node node = parse("(?:[Ss]h)");
+        check(node, "(?:S|s)h");
     }
 
     @Test
     void concatenatedLiteralsWrappedInParens() {
-        Node node = parse("(abcdef)");
+        Node node = parse("(?:abcdef)");
         check(node, "abcdef");
 
-        node = parse("((abc)(def))");
+        node = parse("(?:(?:abc)(?:def))");
         check(node, "abcdef");
     }
 
@@ -172,7 +172,7 @@ class RegexParserTest {
 
     @Test
     void superfluousParentheses() {
-        Node node = parse("((1))");
+        Node node = parse("(?:(?:1))");
         assertNotNull(node);
         assertTrue(node instanceof LiteralNode);
         check(node, "1");
@@ -241,7 +241,7 @@ class RegexParserTest {
 
     @Test
     void concatenatedParensWithRepetition() {
-        Node node = parse("(AB)(CD)*");
+        Node node = parse("(?:AB)(CD)*");
         assertNotNull(node);
         assertTrue(node instanceof Concatenation);
         check(node, "AB(CD)*");
@@ -274,13 +274,13 @@ class RegexParserTest {
 
     @Test
     void unionWithExtraneousParens() {
-        Node node = parse("((A)|(BC))");
+        Node node = parse("(?:(?:A)|(?:BC))");
         assertNotNull(node);
         assertTrue(node instanceof Union);
         Union union = (Union) node;
         assertTrue(union.left instanceof LiteralNode);
         assertTrue(union.right instanceof LiteralNode);
-        check(node, "A|(BC)");
+        check(node, "A|(?:BC)");
     }
 
     @Test
@@ -300,7 +300,7 @@ class RegexParserTest {
 
     @Test
     void countedRepetitionOfParenthesizedUnionOfLiterals() {
-        String regex = "((A)|(B)|(CD)){1,2}";
+        String regex = "(?:(?:A)|(?:B)|(?:CD)){1,2}";
         Node node = parse(regex);
         assertNotNull(node);
         assertTrue(node instanceof CountedRepetition);
@@ -312,18 +312,56 @@ class RegexParserTest {
     }
 
     @Test
+    void capturingGroupsAreNumberedByOpeningParen() {
+        Node node = parse("((A)|(?:B)(C))(?<name>D)");
+        assertTrue(node instanceof Concatenation);
+        Concatenation concatenation = (Concatenation) node;
+        Group outer = (Group) concatenation.head;
+        assertEquals(1, outer.index);
+        assertNull(outer.name);
+        Union union = (Union) outer.node;
+        assertEquals(2, ((Group) union.left).index);
+        Concatenation right = (Concatenation) union.right;
+        assertTrue(right.head instanceof LiteralNode);
+        assertEquals(3, ((Group) right.tail).index);
+        Group named = (Group) concatenation.tail;
+        assertEquals(4, named.index);
+        assertEquals("name", named.name);
+        check(node, "((A)|(?:B(C)))(?<name>D)");
+    }
+
+    @Test
+    void nestedCapturingGroups() {
+        Node node = parse("((1))");
+        Group outer = (Group) node;
+        assertEquals(1, outer.index);
+        Group inner = (Group) outer.node;
+        assertEquals(2, inner.index);
+        assertTrue(inner.node instanceof LiteralNode);
+        check(node, "((1))");
+    }
+
+    @Test
     void trailingAlternationBarInGroup() {
-        check(parse("(?:abc|)x"), "((abc)|())x");
+        check(parse("(abc|)x"), "((?:abc)|(?:))x");
+        check(parse("(?:abc|)x"), "(?:(?:abc)|(?:))x");
+    }
+
+    @Test
+    void emptyCapturingGroup() {
+        Group group = (Group) parse("()");
+        assertEquals(1, group.index);
+        check(group, "()");
     }
 
     @Test
     void parseUnionWithCompositeLeftSide() {
-        check("(a*tc*|t*ag*)*", "((a*tc*)|(t*ag*))*");
+        check("(a*tc*|t*ag*)*", "((?:a*tc*)|(?:t*ag*))*");
     }
 
     @Test
     void concatenatedParens() {
-        Node node = parse("(AB)(CD)");
+        Node node = parse("(?:AB)(?:CD)");
         assertNotNull(node);
         assertTrue(node instanceof LiteralNode);
         check(node,"ABCD");
@@ -370,8 +408,8 @@ class RegexParserTest {
 
     @Test
     void emptyParens() {
-        check(parse("()"), "");
-        check(parse("(())"), "");
+        check(parse("(?:)"), "");
+        check(parse("(?:(?:))"), "");
     }
 
     @Test
@@ -391,14 +429,14 @@ class RegexParserTest {
     void nestedBracketsWithContents() {
         check(parse("[a-b[d-f]]"), "[a-b]|[d-f]");
         check(parse("[[a-b[d-f]]]"), "[a-b]|[d-f]");
-        check(parse("[a-bc-d[e-f]]"), "([a-b]|[c-d])|[e-f]");
+        check(parse("[a-bc-d[e-f]]"), "(?:[a-b]|[c-d])|[e-f]");
     }
 
     @Test
     void nestedBracketsWithContentsAndMoreChars() {
-        check(parse("[a-b[d-f]h]"), "([a-b]|[d-f])|h");
-        check(parse("[a-b[d-f]hij]"), "([a-b]|[d-f])|[h-j]");
-        check(parse("[a-b[d-f]h-j]"), "([a-b]|[d-f])|[h-j]");
+        check(parse("[a-b[d-f]h]"), "(?:[a-b]|[d-f])|h");
+        check(parse("[a-b[d-f]hij]"), "(?:[a-b]|[d-f])|[h-j]");
+        check(parse("[a-b[d-f]h-j]"), "(?:[a-b]|[d-f])|[h-j]");
     }
 
     @Test

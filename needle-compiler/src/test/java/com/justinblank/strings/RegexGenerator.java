@@ -103,6 +103,7 @@ class RegexGenerator {
     }
 
     void addMinimalMatchToString(Node node, StringBuilder sb) {
+        node = Group.unwrap(node);
         if (node instanceof LiteralNode) {
             sb.append(((LiteralNode) node).getLiteral());
         }
@@ -138,6 +139,7 @@ class RegexGenerator {
     }
 
     private void addToString(Node node, StringBuilder sb) {
+        node = Group.unwrap(node);
         if (node instanceof LiteralNode) {
             sb.append(((LiteralNode) node).getLiteral());
         }
@@ -185,6 +187,7 @@ class RegexGenerator {
     }
 
     private Optional<StringBuilder> addMaximalMatchToString(Node node, StringBuilder sb) {
+        node = Group.unwrap(node);
         if (node instanceof LiteralNode) {
             sb.append(((LiteralNode) node).getLiteral());
             return Optional.of(sb);

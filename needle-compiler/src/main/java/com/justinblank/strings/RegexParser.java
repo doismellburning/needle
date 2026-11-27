@@ -73,6 +73,7 @@ class RegexParser {
     private final String regex;
     private final Stack<Node> nodes = new Stack<>();
     private final Set<String> groupNames = new HashSet<>();
+    private int groupCount = 0;
 
     protected RegexParser(String regex, int flags) {
         this.regex = regex;
@@ -124,15 +125,19 @@ class RegexParser {
                 case '$':
                     throw parseError("'$' not supported yet");
                 case '(':
-                    nodes.push(LParenNode.getInstance());
                     if (peekString("?:")) {
                         takeChar();
                         takeChar();
+                        nodes.push(LParenNode.getInstance());
                     }
                     else if (peekString("?<")) {
                         takeChar();
                         takeChar();
-                        consumeNamedGroup();
+                        int groupIndex = ++groupCount;
+                        nodes.push(LParenNode.capturing(groupIndex, consumeNamedGroup().orElseThrow()));
+                    }
+                    else {
+                        nodes.push(LParenNode.capturing(++groupCount, null));
                     }
                     break;
                 case '{':
@@ -368,8 +373,8 @@ class RegexParser {
                 assertNonEmpty("found '|' with no preceding content");
                 Node nextNext = nodes.peek();
                 if (nextNext instanceof LParenNode) {
-                    nodes.pop(); // Remove lParen
-                    nodes.push(Union.orderedChoice(union.left, node));
+                    LParenNode lParen = (LParenNode) nodes.pop();
+                    nodes.push(lParen.close(Union.orderedChoice(union.left, node)));
                     return;
                 }
                 node = Union.orderedChoice(union.left, node);
@@ -379,7 +384,7 @@ class RegexParser {
             }
             assertNonEmpty("found unbalanced ')'");
         }
-        nodes.pop(); // remove the left paren
+        LParenNode lParen = (LParenNode) nodes.pop();
         if (node == null) {
             node = new LiteralNode(""); // this is needed for constructs like "()|abc"
         }
@@ -387,7 +392,7 @@ class RegexParser {
         if (node instanceof Union && ((Union) node).right == null) {
             node = Union.orderedChoice(((Union) node).left, new LiteralNode(""));
         }
-        nodes.push(node);
+        nodes.push(lParen.close(node));
     }
 
     private Node concatenate(Node next, Node node) {

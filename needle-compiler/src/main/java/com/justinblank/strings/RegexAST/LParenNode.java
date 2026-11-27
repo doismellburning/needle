@@ -4,14 +4,41 @@ import com.justinblank.strings.Factorization;
 
 import java.util.Optional;
 
+/**
+ * Placeholder pushed by the parser for an opening parenthesis.
+ */
 public class LParenNode extends Node {
 
-    private static final LParenNode NODE = new LParenNode();
+    private static final LParenNode NON_CAPTURING = new LParenNode(-1, null);
 
-    private LParenNode() {};
+    /** The index of the group this paren opens, or -1 for a non-capturing group. */
+    public final int groupIndex;
+    public final String groupName;
+
+    private LParenNode(int groupIndex, String groupName) {
+        this.groupIndex = groupIndex;
+        this.groupName = groupName;
+    }
 
     public static LParenNode getInstance() {
-        return NODE;
+        return NON_CAPTURING;
+    }
+
+    public static LParenNode capturing(int groupIndex, String groupName) {
+        if (groupIndex < 1) {
+            throw new IllegalArgumentException("Group index must be positive, got " + groupIndex);
+        }
+        return new LParenNode(groupIndex, groupName);
+    }
+
+    /**
+     * @return the node wrapped in the group this paren opens, or the node itself for a non-capturing group
+     */
+    public Node close(Node node) {
+        if (groupIndex == -1) {
+            return node;
+        }
+        return new Group(node, groupIndex, groupName);
     }
 
     @Override
