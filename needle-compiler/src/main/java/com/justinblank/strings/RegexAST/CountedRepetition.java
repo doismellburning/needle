@@ -9,9 +9,28 @@ public class CountedRepetition extends Node {
     public final Node node;
     public final int min;
     public final int max;
+    /**
+     * True if the repeated node was written as a non-capturing group, e.g. '(?:(a)){2}'. The JDK tracks the captures
+     * of groups inside it differently than for '(a){2}'.
+     */
+    public final boolean nonCapturingGroupBody;
+    /**
+     * True if the repetition was written as '?' rather than '{0,1}'. The JDK matches the two differently, which can
+     * change the captures of groups inside them.
+     */
+    public final boolean questionMark;
 
     public CountedRepetition(Node node, int min, int max) {
+        this(node, min, max, false, false);
+    }
+
+    public CountedRepetition(Node node, int min, int max, boolean nonCapturingGroupBody, boolean questionMark) {
         Objects.requireNonNull(node, "Cannot repeat nothing");
+        if (questionMark && (min != 0 || max != 1)) {
+            throw new IllegalArgumentException("'?' must repeat from 0 to 1 times, got " + min + "," + max);
+        }
+        this.nonCapturingGroupBody = nonCapturingGroupBody;
+        this.questionMark = questionMark;
         if (max != -1 && min > max) {
             throw new IllegalArgumentException("Repetition with range of " + min + "," + max + " is invalid");
         }
@@ -61,6 +80,6 @@ public class CountedRepetition extends Node {
 
     @Override
     public Node reversed() {
-        return new CountedRepetition(node.reversed(), min, max);
+        return new CountedRepetition(node.reversed(), min, max, nonCapturingGroupBody, questionMark);
     }
 }

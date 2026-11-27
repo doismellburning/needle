@@ -8,10 +8,20 @@ import java.util.Optional;
 public class Repetition extends Node {
 
     public final Node node;
+    /**
+     * True if the repeated node was written as a non-capturing group, e.g. '(?:(a))*'. The JDK tracks the captures
+     * of groups inside it differently than for '(a)*'.
+     */
+    public final boolean nonCapturingGroupBody;
 
     public Repetition(Node node) {
+        this(node, false);
+    }
+
+    public Repetition(Node node, boolean nonCapturingGroupBody) {
         Objects.requireNonNull(node, "Cannot repeat nothing");
         this.node = node;
+        this.nonCapturingGroupBody = nonCapturingGroupBody;
     }
 
     public int minLength() {
@@ -44,6 +54,6 @@ public class Repetition extends Node {
 
     @Override
     public Node reversed() {
-        return new Repetition(node.reversed());
+        return new Repetition(node.reversed(), nonCapturingGroupBody);
     }
 }

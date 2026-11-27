@@ -74,6 +74,8 @@ class RegexParser {
     private final Stack<Node> nodes = new Stack<>();
     private final Set<String> groupNames = new HashSet<>();
     private int groupCount = 0;
+    /** The node most recently produced by closing a non-capturing group */
+    private Node lastNonCapturingGroup;
 
     protected RegexParser(String regex, int flags) {
         this.regex = regex;
@@ -147,7 +149,8 @@ class RegexParser {
                     int left = consumeInt();
                     char next = takeChar();
                     if (next == '}') {
-                        nodes.push(new CountedRepetition(nodes.pop(), left, left));
+                        Node repeated = nodes.pop();
+                        nodes.push(new CountedRepetition(repeated, left, left, isNonCapturingGroup(repeated), false));
                         assertNoMultipleQuantifier();
                         if (peekChar('?')) {
                             throw parseError(RELUCTANT_QUANTIFIERS_ARE_NOT_SUPPORTED);
@@ -168,7 +171,8 @@ class RegexParser {
                     else {
                         right = consumeInt();
                     }
-                    nodes.push(new CountedRepetition(nodes.pop(), left, right));
+                    Node repeated = nodes.pop();
+                    nodes.push(new CountedRepetition(repeated, left, right, isNonCapturingGroup(repeated), false));
                     next = takeChar();
                     if (next != '}') {
                         throw parseError("Found unclosed brackets at position " + index);
@@ -191,7 +195,8 @@ class RegexParser {
                         throw parseError(POSSESSIVE_QUANTIFIERS_ARE_NOT_SUPPORTED);
                     }
                     assertNoMultipleQuantifier();
-                    nodes.push(new CountedRepetition(nodes.pop(), 0, 1));
+                    Node optional = nodes.pop();
+                    nodes.push(new CountedRepetition(optional, 0, 1, isNonCapturingGroup(optional), true));
                     break;
                 case '[':
                     buildCharSet().ifPresent(nodes::push);
@@ -208,7 +213,7 @@ class RegexParser {
                     }
                     assertNoMultipleQuantifier();
                     Node lastNode = nodes.pop();
-                    nodes.push(new CountedRepetition(lastNode, 1, -1));
+                    nodes.push(new CountedRepetition(lastNode, 1, -1, isNonCapturingGroup(lastNode), false));
                     break;
                 case '*':
                     if (nodes.isEmpty()) {
@@ -221,7 +226,8 @@ class RegexParser {
                         throw parseError(POSSESSIVE_QUANTIFIERS_ARE_NOT_SUPPORTED);
                     }
                     assertNoMultipleQuantifier();
-                    nodes.push(new Repetition(nodes.pop()));
+                    Node starred = nodes.pop();
+                    nodes.push(new Repetition(starred, isNonCapturingGroup(starred)));
                     break;
                 case '|':
                     collapseLiterals();
@@ -374,7 +380,7 @@ class RegexParser {
                 Node nextNext = nodes.peek();
                 if (nextNext instanceof LParenNode) {
                     LParenNode lParen = (LParenNode) nodes.pop();
-                    nodes.push(lParen.close(Union.orderedChoice(union.left, node)));
+                    pushClosedGroup(lParen, Union.orderedChoice(union.left, node));
                     return;
                 }
                 node = Union.orderedChoice(union.left, node);
@@ -392,7 +398,23 @@ class RegexParser {
         if (node instanceof Union && ((Union) node).right == null) {
             node = Union.orderedChoice(((Union) node).left, new LiteralNode(""));
         }
-        nodes.push(lParen.close(node));
+        pushClosedGroup(lParen, node);
+    }
+
+    private void pushClosedGroup(LParenNode lParen, Node node) {
+        Node closed = lParen.close(node);
+        if (lParen.groupIndex == -1) {
+            lastNonCapturingGroup = closed;
+        }
+        nodes.push(closed);
+    }
+
+    /**
+     * @return true if the node was just produced by closing a non-capturing group, so a quantifier applied to it
+     * applies to the group
+     */
+    private boolean isNonCapturingGroup(Node node) {
+        return node == lastNonCapturingGroup;
     }
 
     private Node concatenate(Node next, Node node) {
