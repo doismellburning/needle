@@ -77,11 +77,30 @@ supported operations. For any regex, the results of using this library should
 be the same as the standard library, or a `RegexSyntaxException` should be
 raised during parsing. Any other discrepancies should be reported as a bug.
 
-Extracting matches for capturing groups are not yet supported, but will be.
-Named captures and non-capturing groups are both supported syntax, though
-they have no effect, since capturing is not yet supported. Lookahead and
-lookbehind are not currently supported. Backreferences are unlikely to ever
-be supported.
+Lookahead and lookbehind are not currently supported. Backreferences are
+unlikely to ever be supported.
+
+### Capturing Groups
+
+Matchers implement `CapturingMatcher`, which provides `group`, `start`,
+`end` and `groupCount`, mirroring `java.util.regex.Matcher`, including for
+named groups:
+
+```java
+CapturingMatcher matcher = (CapturingMatcher) pattern.matcher("x12-345");
+matcher.find();
+matcher.group(1); // "12"
+```
+
+Groups are extracted from the bounds of the match found by the DFA, without
+backtracking, using rules that require the match to have only one way to
+assign text to the groups: fixed offsets, scanning for a delimiter, choosing
+an alternative by length or by its first or last character, and finding the
+last iteration of a repetition by a fixed length or a delimiter. Groups no
+rule covers throw `UnsupportedOperationException` when accessed. These
+include groups the JDK may report from a discarded match attempt, which
+happens for groups nested within a quantified group whose contents contain
+no alternation and only fixed-count quantifiers, e.g. `(?:(a))*`.
 
 Inline flags are not yet supported.
 
