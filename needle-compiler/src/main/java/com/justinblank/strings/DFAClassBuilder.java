@@ -42,6 +42,14 @@ class DFAClassBuilder extends ClassBuilder {
     protected static final String TAIL_LOOP_MASK = "TAIL_LOOP_MASK";
     protected static final String LENGTH_FILTER = "LENGTH_FILTER";
     protected static final String INDEX_BACKWARDS = "indexBackwards";
+    protected static final String GROUPS_FIELD = "groups";
+    protected static final String RESOLVED_START_FIELD = "resolvedStart";
+    protected static final String RESOLVED_END_FIELD = "resolvedEnd";
+    protected static final String UNRESOLVED_GROUPS = "UNRESOLVED_GROUPS";
+    protected static final String GROUP_NAMES = "GROUP_NAMES";
+    protected static final String CAPTURE_CHARS = "CAPTURE_CHARS_";
+    protected static final String MATCHES_INTERNAL = "matchesInternal";
+    private static final int MAX_INLINE_CAPTURE_RANGES = 4;
 
     private final FindMethodSpec forwardFindMethodSpec;
     private final FindMethodSpec reversedFindMethodSpec;
@@ -52,6 +60,9 @@ class DFAClassBuilder extends ClassBuilder {
     private final Factorization factorization;
     private final LengthFilter lengthFilter;
     private final Map<Integer, Offset> forwardOffsets;
+    private final CapturePlan capturePlan;
+    /** Char sets tested by the capture extraction with a lookup, mapped to the name of their constant */
+    private final Map<CapturePlan.CharSet, String> captureCharConstants = new LinkedHashMap<>();
 
     private final DFAStateTransitions stateTransitions = new DFAStateTransitions();
     /** Per-spec byte-class partitions; null when the DFA cannot use byte classes. */
@@ -64,7 +75,7 @@ class DFAClassBuilder extends ClassBuilder {
      * @param className the simple class name of the class to be created
      */
     DFAClassBuilder(String className, DFACompiler.DFAs dfas, CompilerOptions options) {
-        super(className, "", "java/lang/Object", new String[]{"com/justinblank/strings/Matcher"});
+        super(className, "", "java/lang/Object", new String[]{"com/justinblank/strings/CapturingMatcher"});
         this.forwardFindMethodSpec = dfas.forwardFindMethodSpec;
         this.containedInFindMethodSpec = dfas.containedInFindMethodSpec;
         this.reversedFindMethodSpec = dfas.reversedFindMethodSpec;
@@ -75,6 +86,7 @@ class DFAClassBuilder extends ClassBuilder {
         this.lengthFilter = dfas.lengthFilter;
         this.compilerOptions = options;
         this.forwardOffsets = dfas.forwardOffsets;
+        this.capturePlan = dfas.capturePlan;
         // Each DFA gets the byte classes its own transitions need. Specs whose DFAs admit identical partitions share a
         // single set (and a single BYTE_CLASSES array); otherwise they get their own.
         for (var spec : allSpecs()) {
@@ -167,6 +179,7 @@ class DFAClassBuilder extends ClassBuilder {
         });
 
         createMatchesMethod(forwardFindMethodSpec);
+        createMatchesWrapperMethod();
         createContainedInMethod(containedInFindMethodSpec);
         createFindMethod();
         createFindMethodInternal();
@@ -185,6 +198,7 @@ class DFAClassBuilder extends ClassBuilder {
             addWasAcceptedMethod(spec);
         }
         addStartAndEndMethods();
+        addCaptureMethods();
         addConstructor();
         addFields();
     }
@@ -996,6 +1010,7 @@ class DFAClassBuilder extends ClassBuilder {
         }
         var vars = new GenericVars("FROM", "TO", MatchingVars.INDEX, INDEX_BACKWARDS);
         var method = mkMethod("find", List.of("I", "I"), "Z", vars);
+        resetMatchBounds(method);
 
         method.cond(eq(get(NEXT_START_FIELD, Builtin.I, thisRef()), -1
         )).withBody(returnValue(literal(false)));
@@ -1051,6 +1066,7 @@ class DFAClassBuilder extends ClassBuilder {
     private Method createFindMethodDrivenBySuffix() {
         var vars = new GenericVars("FROM", "TO");
         var method = mkMethod("find", List.of("I", "I"), "Z", vars);
+        resetMatchBounds(method);
 
         method.cond(eq(get(NEXT_START_FIELD, Builtin.I, thisRef()), -1
         )).withBody(returnValue(literal(false)));
@@ -1072,6 +1088,7 @@ class DFAClassBuilder extends ClassBuilder {
     private Method createFindMethodDrivenByRelaxedSuffix() {
         var vars = new GenericVars("FROM", "TO");
         var method = mkMethod("find", List.of("I", "I"), "Z", vars);
+        resetMatchBounds(method);
 
         method.cond(eq(get(NEXT_START_FIELD, Builtin.I, thisRef()), -1
         )).withBody(returnValue(literal(false)));
@@ -1082,6 +1099,243 @@ class DFAClassBuilder extends ClassBuilder {
                         returnValue(literal(true))));
         method.returnValue(literal(false));
         return method;
+    }
+
+    private void resetMatchBounds(Method method) {
+        method.fieldSet(get(START_FIELD, ReferenceType.of(getClassName()), thisRef()), literal(-1));
+        method.fieldSet(get(END_FIELD, ReferenceType.of(getClassName()), thisRef()), literal(-1));
+    }
+
+    /**
+     * matches() records the bounds of the match, so the groups of a full match can be read.
+     */
+    private Method createMatchesWrapperMethod() {
+        var method = mkMethod("matches", new ArrayList<>(), "Z", new GenericVars());
+        resetMatchBounds(method);
+        method.cond(call(MATCHES_INTERNAL, Builtin.BOOL, thisRef())).withBody(List.of(
+                fieldSet(get(START_FIELD, ReferenceType.of(getClassName()), thisRef()), literal(0)),
+                fieldSet(get(END_FIELD, ReferenceType.of(getClassName()), thisRef()),
+                        get(LENGTH_FIELD, Builtin.I, thisRef())),
+                returnValue(true)));
+        method.returnValue(false);
+        return method;
+    }
+
+    /**
+     * Add the {@link CapturingMatcher} methods. The groups of a match are computed on first access, from the match
+     * bounds, by the steps of the {@link CapturePlan}.
+     */
+    private void addCaptureMethods() {
+        int groupCount = capturePlan.groupCount;
+        var unresolved = new StringBuilder();
+        var names = new StringBuilder();
+        for (int group = 0; group <= groupCount; group++) {
+            unresolved.append(capturePlan.isResolved(group) ? '0' : '1');
+            if (group > 0) {
+                names.append(',').append(capturePlan.names[group] == null ? "" : capturePlan.names[group]);
+            }
+        }
+        addConstant(UNRESOLVED_GROUPS, CompilerUtil.STRING_DESCRIPTOR, unresolved.toString());
+        addConstant(GROUP_NAMES, CompilerUtil.STRING_DESCRIPTOR, names.toString());
+        var support = ReferenceType.of(CaptureSupport.class);
+        var stringType = ReferenceType.of(String.class);
+
+        var groupCountMethod = mkMethod("groupCount", List.of(), "I", new GenericVars());
+        groupCountMethod.returnValue(literal(groupCount));
+
+        for (boolean isStart : List.of(true, false)) {
+            String boundField = isStart ? START_FIELD : END_FIELD;
+            var method = mkMethod(isStart ? "start" : "end", List.of("I"), "I", new GenericVars("GROUP"));
+            method.callStatic(support, "checkGroup", Void.VOID, get(START_FIELD, Builtin.I, thisRef()),
+                    read("GROUP"), literal(groupCount),
+                    getStatic(UNRESOLVED_GROUPS, ReferenceType.of(getClassName()), stringType));
+            method.cond(eq(read("GROUP"), 0)).withBody(returnValue(get(boundField, Builtin.I, thisRef())));
+            method.call("resolveCaptures", Void.VOID, thisRef());
+            Expression index = mul(read("GROUP"), 2);
+            if (!isStart) {
+                index = plus(index, 1);
+            }
+            method.returnValue(arrayRead(get(GROUPS_FIELD, ArrayType.of(Builtin.I), thisRef()), index));
+
+            var namedMethod = mkMethod(isStart ? "start" : "end", List.of(CompilerUtil.STRING_DESCRIPTOR), "I",
+                    new GenericVars("NAME"));
+            namedMethod.returnValue(call(isStart ? "start" : "end", Builtin.I, thisRef(),
+                    callStatic(support, "groupIndex", Builtin.I, get(START_FIELD, Builtin.I, thisRef()),
+                            getStatic(GROUP_NAMES, ReferenceType.of(getClassName()), stringType), read("NAME"))));
+        }
+
+        var groupMethod = mkMethod("group", List.of("I"), CompilerUtil.STRING_DESCRIPTOR, new GenericVars("GROUP"));
+        groupMethod.returnValue(callStatic(support, "substring", stringType,
+                get(STRING_FIELD, stringType, thisRef()),
+                call("start", Builtin.I, thisRef(), read("GROUP")),
+                call("end", Builtin.I, thisRef(), read("GROUP"))));
+
+        var wholeGroupMethod = mkMethod("group", List.of(), CompilerUtil.STRING_DESCRIPTOR, new GenericVars());
+        wholeGroupMethod.returnValue(call("group", stringType, thisRef(), literal(0)));
+
+        var namedGroupMethod = mkMethod("group", List.of(CompilerUtil.STRING_DESCRIPTOR), CompilerUtil.STRING_DESCRIPTOR,
+                new GenericVars("NAME"));
+        namedGroupMethod.returnValue(call("group", stringType, thisRef(),
+                callStatic(support, "groupIndex", Builtin.I, get(START_FIELD, Builtin.I, thisRef()),
+                        getStatic(GROUP_NAMES, ReferenceType.of(getClassName()), stringType), read("NAME"))));
+
+        addResolveCapturesMethod();
+    }
+
+    private static String position(int position) {
+        return "P" + position;
+    }
+
+    private void addResolveCapturesMethod() {
+        List<String> varNames = new ArrayList<>(List.of(MatchingVars.STRING, MatchingVars.CHAR));
+        for (int i = 0; i < capturePlan.positionCount; i++) {
+            varNames.add(position(i));
+        }
+        var method = mkMethod("resolveCaptures", List.of(), "V", new GenericVars(varNames.toArray(new String[0])),
+                ACC_PRIVATE);
+        var classType = ReferenceType.of(getClassName());
+        method.cond(and(
+                eq(get(RESOLVED_START_FIELD, Builtin.I, thisRef()), get(START_FIELD, Builtin.I, thisRef())),
+                eq(get(RESOLVED_END_FIELD, Builtin.I, thisRef()), get(END_FIELD, Builtin.I, thisRef()))))
+                .withBody(returnVoid());
+        for (int group = 1; group <= capturePlan.groupCount; group++) {
+            method.arraySet(groupsField(), literal(2 * group), literal(-1));
+            method.arraySet(groupsField(), literal(2 * group + 1), literal(-1));
+        }
+        method.set(MatchingVars.STRING, get(STRING_FIELD, ReferenceType.of(String.class), thisRef()));
+        method.set(position(CapturePlan.MATCH_START), get(START_FIELD, Builtin.I, thisRef()));
+        method.set(position(CapturePlan.MATCH_END), get(END_FIELD, Builtin.I, thisRef()));
+        for (var element : captureSteps(capturePlan.steps)) {
+            method.addElement(element);
+        }
+        method.fieldSet(get(RESOLVED_START_FIELD, classType, thisRef()), get(START_FIELD, Builtin.I, thisRef()));
+        method.fieldSet(get(RESOLVED_END_FIELD, classType, thisRef()), get(END_FIELD, Builtin.I, thisRef()));
+        method.returnVoid();
+    }
+
+    private Expression groupsField() {
+        return get(GROUPS_FIELD, ArrayType.of(Builtin.I), thisRef());
+    }
+
+    private List<CodeElement> captureSteps(List<CapturePlan.Step> steps) {
+        List<CodeElement> elements = new ArrayList<>();
+        for (var step : steps) {
+            if (step instanceof CapturePlan.Shift) {
+                var shift = (CapturePlan.Shift) step;
+                Expression base = read(position(shift.base));
+                elements.add(set(position(shift.target),
+                        shift.delta >= 0 ? plus(base, shift.delta) : sub(base, -shift.delta)));
+            }
+            else if (step instanceof CapturePlan.Scan) {
+                elements.addAll(captureScan((CapturePlan.Scan) step));
+            }
+            else if (step instanceof CapturePlan.SetGroup) {
+                var setGroup = (CapturePlan.SetGroup) step;
+                elements.add(ArraySet.arraySet(groupsField(), literal(2 * setGroup.group), read(position(setGroup.start))));
+                elements.add(ArraySet.arraySet(groupsField(), literal(2 * setGroup.group + 1), read(position(setGroup.end))));
+            }
+            else if (step instanceof CapturePlan.Branch) {
+                var branch = (CapturePlan.Branch) step;
+                Expression condition;
+                if (branch.condition instanceof CapturePlan.LengthBetween) {
+                    var lengthBetween = (CapturePlan.LengthBetween) branch.condition;
+                    Expression length = sub(read(position(lengthBetween.end)), read(position(lengthBetween.start)));
+                    condition = gte(length, lengthBetween.min);
+                    if (lengthBetween.max != -1) {
+                        condition = and(condition, lte(sub(read(position(lengthBetween.end)),
+                                read(position(lengthBetween.start))), lengthBetween.max));
+                    }
+                }
+                else if (branch.condition instanceof CapturePlan.CharAt) {
+                    var charAt = (CapturePlan.CharAt) branch.condition;
+                    Expression index = read(position(charAt.position));
+                    if (charAt.offset != 0) {
+                        index = plus(index, charAt.offset);
+                    }
+                    elements.add(set(MatchingVars.CHAR, call("charAt", Builtin.C, read(MatchingVars.STRING), index)));
+                    condition = charInSet(charAt.chars);
+                }
+                else {
+                    throw new IllegalStateException("Unknown capture condition " + branch.condition);
+                }
+                elements.add(cond(condition).withBody(captureSteps(branch.body)));
+            }
+            else {
+                throw new IllegalStateException("Unknown capture step " + step);
+            }
+        }
+        return elements;
+    }
+
+    private List<CodeElement> captureScan(CapturePlan.Scan scan) {
+        String target = position(scan.target);
+        if (scan.chars.isEmpty()) {
+            return List.of(set(target, read(position(scan.from))));
+        }
+        if (scan.chars.complement().isEmpty()) {
+            return List.of(set(target, read(position(scan.limit))));
+        }
+        Expression inBounds;
+        Expression index;
+        Expression step;
+        if (scan.forward) {
+            inBounds = lt(read(target), read(position(scan.limit)));
+            index = read(target);
+            step = plus(read(target), 1);
+        }
+        else {
+            inBounds = gt(read(target), read(position(scan.limit)));
+            index = sub(read(target), 1);
+            step = sub(read(target), 1);
+        }
+        return List.of(
+                set(target, read(position(scan.from))),
+                loop(inBounds, List.of(
+                        set(MatchingVars.CHAR, call("charAt", Builtin.C, read(MatchingVars.STRING), index)),
+                        cond(not(charInSet(scan.chars))).withBody(escape()),
+                        set(target, step))));
+    }
+
+    /**
+     * @return an expression testing whether the CHAR local is in chars
+     */
+    private Expression charInSet(CapturePlan.CharSet chars) {
+        if (chars.isEmpty()) {
+            throw new IllegalStateException("Cannot test membership in an empty set");
+        }
+        if (chars.ranges.size() > MAX_INLINE_CAPTURE_RANGES) {
+            String constant = captureCharConstants.computeIfAbsent(chars, c -> {
+                String name = CAPTURE_CHARS + captureCharConstants.size();
+                char[] bounds = new char[2 * c.ranges.size()];
+                for (int i = 0; i < c.ranges.size(); i++) {
+                    bounds[2 * i] = c.ranges.get(i).getStart();
+                    bounds[2 * i + 1] = c.ranges.get(i).getEnd();
+                }
+                addArrayConstant(name, ACC_PRIVATE, bounds);
+                return name;
+            });
+            return callStatic(ReferenceType.of(CaptureSupport.class), "inRanges", Builtin.BOOL, read(MatchingVars.CHAR),
+                    getStatic(constant, ReferenceType.of(getClassName()), ArrayType.of(Builtin.C)));
+        }
+        Expression test = null;
+        for (var range : chars.ranges) {
+            Expression rangeTest;
+            if (range.isSingleCharRange()) {
+                rangeTest = eq(read(MatchingVars.CHAR), (int) range.getStart());
+            }
+            else if (range.getStart() == Character.MIN_VALUE) {
+                rangeTest = lte(read(MatchingVars.CHAR), (int) range.getEnd());
+            }
+            else if (range.getEnd() == Character.MAX_VALUE) {
+                rangeTest = gte(read(MatchingVars.CHAR), (int) range.getStart());
+            }
+            else {
+                rangeTest = and(gte(read(MatchingVars.CHAR), (int) range.getStart()),
+                        lte(read(MatchingVars.CHAR), (int) range.getEnd()));
+            }
+            test = test == null ? rangeTest : or(test, rangeTest);
+        }
+        return test;
     }
 
     private void addStartAndEndMethods() {
@@ -1107,6 +1361,16 @@ class DFAClassBuilder extends ClassBuilder {
         block.readVar(vars, MatchingVars.STRING, CompilerUtil.STRING_DESCRIPTOR);
         block.call("length", "java/lang/String", "()I");
         block.addOperation(Operation.mkSetField(MatchingVars.LENGTH, getClassName(), "I"));
+
+        for (var field : List.of(START_FIELD, END_FIELD, RESOLVED_START_FIELD, RESOLVED_END_FIELD)) {
+            block.readThis();
+            block.push(-1);
+            block.addOperation(Operation.mkSetField(field, getClassName(), "I"));
+        }
+        block.readThis();
+        block.push(2 * (capturePlan.groupCount + 1));
+        block.newArray(T_INT);
+        block.addOperation(Operation.mkSetField(GROUPS_FIELD, getClassName(), "[I"));
         block.addReturn(RETURN);
         addMethod(method);
     }
@@ -1119,6 +1383,9 @@ class DFAClassBuilder extends ClassBuilder {
         addField(new Field(ACC_PRIVATE, START_FIELD, "I", null, -1));
         addField(new Field(ACC_PRIVATE, END_FIELD, "I", null, -1));
         addField(new Field(ACC_PRIVATE, MATCHED_FIELD, "Z", null, 0));
+        addField(new Field(ACC_PRIVATE, GROUPS_FIELD, "[I", null, null));
+        addField(new Field(ACC_PRIVATE, RESOLVED_START_FIELD, "I", null, -1));
+        addField(new Field(ACC_PRIVATE, RESOLVED_END_FIELD, "I", null, -1));
         if (compilerOptions.debugOptions.trackStates) {
             addConstant("CURRENT_STATE", CompilerUtil.STRING_DESCRIPTOR, "CURRENT_STATE");
             addConstant("INDEX", CompilerUtil.STRING_DESCRIPTOR, "INDEX");
@@ -1308,7 +1575,7 @@ class DFAClassBuilder extends ClassBuilder {
     private Method createMatchesMethod(FindMethodSpec spec) {
         var vars = new MatchingVars(1, 2, 3, 4, 5);
         vars.setByteClassVar(6);
-        var method = mkMethod("matches", new ArrayList<>(), "Z", vars);
+        var method = mkMethod(MATCHES_INTERNAL, new ArrayList<>(), "Z", vars, ACC_PRIVATE);
 
         DFAMethodComponents.setLengthLocalVariable(method);
         DFAMethodComponents.checkMinMaxLengthForMatch(method, factorization);

@@ -102,7 +102,8 @@ public class DFACompiler {
                 && !dfa.backwardsMatchFromSuffixCanMissEarlierMatches()) {
             relaxedSuffixFindMethodSpec = new FindMethodSpec(dfaReversedSearch, FindMethodSpec.RELAXED_SUFFIX_SEARCH, false, factorization, CharacterDistribution.DEFAULT);
         }
-        return new DFAs(forwardFindMethodSpec, reversedFindMethodSpec, containedInFindMethodSpec, dfaSearchFindMethodSpec, suffixSearchFindMethodSpec, relaxedSuffixFindMethodSpec, factorization, lengthFilter);
+        CapturePlan capturePlan = CaptureAnalysis.analyze(node);
+        return new DFAs(forwardFindMethodSpec, reversedFindMethodSpec, containedInFindMethodSpec, dfaSearchFindMethodSpec, suffixSearchFindMethodSpec, relaxedSuffixFindMethodSpec, factorization, lengthFilter, capturePlan);
     }
 
     private static void checkForOverLongDFAs(List<DFA> dfas) {
@@ -154,10 +155,13 @@ public class DFACompiler {
         final Factorization factorization;
         final LengthFilter lengthFilter;
         final Map<Integer, Offset> forwardOffsets;
+        final CapturePlan capturePlan;
 
         DFAs(FindMethodSpec forwardFindMethodSpec, FindMethodSpec reversedFindMethodSpec, FindMethodSpec containedInFindMethodSpec,
              FindMethodSpec dfaSearchFindMethodSpec, FindMethodSpec suffixSearchFindMethodSpec,
-             FindMethodSpec relaxedSuffixFindMethodSpec, Factorization factorization, LengthFilter lengthFilter) {
+             FindMethodSpec relaxedSuffixFindMethodSpec, Factorization factorization, LengthFilter lengthFilter,
+             CapturePlan capturePlan) {
+            this.capturePlan = capturePlan;
             this.forwardFindMethodSpec = forwardFindMethodSpec;
             this.reversedFindMethodSpec = reversedFindMethodSpec;
             this.containedInFindMethodSpec = containedInFindMethodSpec;
