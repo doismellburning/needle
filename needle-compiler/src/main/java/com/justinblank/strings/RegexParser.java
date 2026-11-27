@@ -383,6 +383,10 @@ class RegexParser {
         if (node == null) {
             node = new LiteralNode(""); // this is needed for constructs like "()|abc"
         }
+        // A trailing alternation bar leaves an empty right branch: '(a|)' == '(a|<empty>)'
+        if (node instanceof Union && ((Union) node).right == null) {
+            node = Union.orderedChoice(((Union) node).left, new LiteralNode(""));
+        }
         nodes.push(node);
     }
 

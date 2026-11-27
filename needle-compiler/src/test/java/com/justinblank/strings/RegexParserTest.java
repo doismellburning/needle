@@ -312,6 +312,11 @@ class RegexParserTest {
     }
 
     @Test
+    void trailingAlternationBarInGroup() {
+        check(parse("(?:abc|)x"), "((abc)|())x");
+    }
+
+    @Test
     void parseUnionWithCompositeLeftSide() {
         check("(a*tc*|t*ag*)*", "((a*tc*)|(t*ag*))*");
     }

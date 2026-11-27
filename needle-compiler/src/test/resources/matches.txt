@@ -389,3 +389,6 @@ br[^n]+ing           'bringing the bridging' y       13      21
 [\w$]               $                       y       0       1       0
 [\w$]               a                       y       0       1       0
 [\w$]               ' '                     n                       0
+(?:abc|)x           x                   y       0       1
+(?:abc|)x           abcx                y       0       4
+(?:abc|)x           abc                 n
